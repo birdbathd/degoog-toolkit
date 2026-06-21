@@ -19,7 +19,8 @@
 
   var GEO_TIMEOUT_MS = 8000;
   var GEO_STORE_KEY = "placesGeoCoords";
-  var GEO_MAX_AGE_MS = 12 * 60 * 60 * 1000; // reuse a saved location for 12h
+  var GEO_GRANT_KEY = "placesGeoGranted";
+  var GEO_MAX_AGE_MS = 12 * 60 * 60 * 1000; // instant-paint fallback window
   var _placesAutoGeoDone = {};
 
   function _readStoredGeo() {
@@ -41,6 +42,20 @@
         GEO_STORE_KEY,
         JSON.stringify({ lat: lat, lon: lon, ts: Date.now() })
       );
+    } catch (e) {}
+  }
+
+  function _geoGranted() {
+    try {
+      return window.localStorage.getItem(GEO_GRANT_KEY) === "1";
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function _setGeoGranted() {
+    try {
+      window.localStorage.setItem(GEO_GRANT_KEY, "1");
     } catch (e) {}
   }
 
@@ -104,7 +119,7 @@
       });
   }
 
-  // Ask the browser for fresh GPS (user gesture), falling back to server IP geo.
+  // Explicit tap: always fetch fresh GPS (and record opt-in for auto mode).
   function _locateAndRefresh(btn) {
     _setButtonState(btn, "Locating…", true);
     if (!navigator.geolocation) {
@@ -123,6 +138,7 @@
         if (settled) return;
         settled = true;
         window.clearTimeout(geoTimer);
+        _setGeoGranted();
         _placesRefresh(btn, pos.coords.latitude, pos.coords.longitude);
       },
       function (err) {
@@ -138,6 +154,31 @@
     );
   }
 
+  // Automatic (no tap), once you've opted in: silently fetch current GPS on every
+  // search so results follow you when you travel. Accepts a fix up to 5 min old
+  // for speed. Never prompts before opt-in; falls back to last-known then default.
+  function _autoLocate(btn) {
+    if (_geoGranted() && navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        function (pos) {
+          _setGeoGranted();
+          _placesRefresh(btn, pos.coords.latitude, pos.coords.longitude);
+        },
+        function (err) {
+          if (_isDebugEnabled(btn)) {
+            console.warn("[places] auto geolocation failed:", err && err.message);
+          }
+          var s = _readStoredGeo();
+          if (s) _placesRefresh(btn, s.lat, s.lon);
+        },
+        { enableHighAccuracy: false, timeout: GEO_TIMEOUT_MS, maximumAge: 300000 }
+      );
+    } else {
+      var s = _readStoredGeo();
+      if (s) _placesRefresh(btn, s.lat, s.lon);
+    }
+  }
+
   function _initGeoButtons() {
     document.querySelectorAll(".places-geo-btn:not([data-places-init])").forEach(function (btn) {
       btn.dataset.placesInit = "1";
@@ -145,17 +186,12 @@
         _locateAndRefresh(btn);
       });
 
-      // Local patch: auto-apply the last saved location on every search (no tap,
-      // no re-prompt) so it persists across searches even on iOS/Safari/Brave,
-      // where the geolocation Permissions API is unavailable. Tapping the button
-      // refreshes the saved location. Once per query to avoid a refresh loop.
+      // Automatic location: once per query, auto-apply your location. After the
+      // first opt-in tap it silently refreshes to current GPS on every search.
       var q = btn.dataset.query || "";
       if (!_placesAutoGeoDone[q]) {
-        var stored = _readStoredGeo();
-        if (stored) {
-          _placesAutoGeoDone[q] = true;
-          _placesRefresh(btn, stored.lat, stored.lon);
-        }
+        _placesAutoGeoDone[q] = true;
+        _autoLocate(btn);
       }
     });
   }
