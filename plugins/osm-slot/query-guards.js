@@ -24,6 +24,10 @@ export const TIMEZONE_QUERY_RE =
 export const WEATHER_QUERY_RE =
   /\b(?:weather|forecast|temperature|sunrise|sunset|humidity|wind|rain|snow|uv|météo|meteo|prévisions?|previsions?|previsioni|temps|température|tiempo|clima|pronóstico|pronostico|temperatura|погода|прогноз|метео|wetter|vorhersage|tempo|previsão)\b/i;
 
+/** Local patch: news / current-affairs topics — never a place lookup. */
+export const TOPIC_QUERY_RE =
+  /\b(?:politics|geopolitics|election|elections|referendum|news|headlines|current\s+affairs)\b/i;
+
 /** Leading topic word before "in …" that signals a non-place query. */
 export const NON_PLACE_IN_LEAD_RE =
   /^(?:time|timezone|time\s*zone|clock|weather|forecast|météo|meteo|prévisions?|previsions?|previsioni|temps|température|temperature|tiempo|clima|pronóstico|pronostico|погода|прогноз|метео|wetter|vorhersage|tempo|previsão|translate|translation|convert|converter|currency|currencies|exchange|stock|stocks|bitcoin|crypto|define|definition|meaning|synonym|antonym|pronunciation|etymology|speed\s*tests?|speedtest|stopwatch|countdown|until|news|wiki|wikipedia|lyrics|recipe|recipes|calculator|calc|calculate|graph|plot|math|tip|tips|gratuity|unit|units|chart|charts|price|prices|history|sports|score|scores|sunrise|sunset|moon|uv|humidity|wind|rain|snow|video|videos|youtube|movie|movies|show|shows|book|books|pdf|download|install|error|fix|tutorial|course|benchmark|review|vs|password|qr|jellyfin|meilisearch|reddit|tmdb|color|colour|hex|rgb|hsl)\b/i;
@@ -209,7 +213,12 @@ function isLikelyUtilityKeywordTypo(token) {
     if (lower.startsWith(word) && lower.length <= word.length + 2) return true;
 
     // Near miss: weater, forcast, translat
-    if (Math.abs(lower.length - word.length) <= 2 && _levenshtein(lower, word) <= 2) {
+    // Distance-2 only for longer keywords (>=7 chars). For short words like
+    // "color"/"clock"/"timer", distance 2 collides with unrelated real words
+    // (e.g. the brand "coles" is 2 edits from "color"), wrongly suppressing
+    // Places. Genuine short-word typos are ~1 edit.
+    var maxDist = word.length >= 7 ? 2 : 1;
+    if (Math.abs(lower.length - word.length) <= maxDist && _levenshtein(lower, word) <= maxDist) {
       return true;
     }
   }
@@ -273,6 +282,7 @@ export function isUtilityPluginQuery(query) {
 
   if (UTILITY_QUERY_RE.test(lower)) return true;
   if (WEATHER_QUERY_RE.test(lower)) return true;
+  if (TOPIC_QUERY_RE.test(lower)) return true;
   if (NON_PLACE_IN_LEAD_RE.test(lower)) return true;
   if (TIMEZONE_QUERY_RE.test(lower) && /\bin\b/i.test(lower)) return true;
   if (hasNumericConversionPattern(lower)) return true;

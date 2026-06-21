@@ -6,7 +6,12 @@ import {
   createNominatimGeocoder,
   NOMINATIM_DEFAULT_ENDPOINT,
 } from "./nominatim-geocoder.mjs";
+let _i18n = null;
 function t(key, context) {
+  // Local patch: resolve from the plugin's own English locale so plugin-route
+  // responses (e.g. the "use my location" refresh) render real text instead of
+  // raw {{ t:... }} placeholders. Falls back to the placeholder if not loaded.
+  if (_i18n && typeof _i18n[key] === "string") return _i18n[key];
   return `{{ t:plugin-osm-slot.${key} }}`;
 }
 
@@ -248,6 +253,14 @@ export const slot = {
         .readFile("icons/osm-provider.svg")
         .then((svg) => {
           _osmProviderIconSvg = _normalizeMapExtIconSvg(svg, "0 0 24 24");
+        })
+        .catch(() => {});
+      // Local patch: load English locale so t() resolves in plugin-route responses.
+      ctx
+        .readFile("locales/en.json")
+        .then((raw) => {
+          const parsed = JSON.parse(raw);
+          _i18n = parsed["plugin-osm-slot"] || null;
         })
         .catch(() => {});
     }

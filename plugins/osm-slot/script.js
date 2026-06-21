@@ -18,101 +18,145 @@
   }
 
   var GEO_TIMEOUT_MS = 8000;
+  var GEO_STORE_KEY = "placesGeoCoords";
+  var GEO_MAX_AGE_MS = 12 * 60 * 60 * 1000; // reuse a saved location for 12h
+  var _placesAutoGeoDone = {};
+
+  function _readStoredGeo() {
+    try {
+      var raw = window.localStorage.getItem(GEO_STORE_KEY);
+      if (!raw) return null;
+      var o = JSON.parse(raw);
+      if (!o || typeof o.lat !== "number" || typeof o.lon !== "number") return null;
+      if (!o.ts || Date.now() - o.ts > GEO_MAX_AGE_MS) return null;
+      return o;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function _writeStoredGeo(lat, lon) {
+    try {
+      window.localStorage.setItem(
+        GEO_STORE_KEY,
+        JSON.stringify({ lat: lat, lon: lon, ts: Date.now() })
+      );
+    } catch (e) {}
+  }
+
+  // Post coords (or null -> server IP geo) to the refresh route and swap the card.
+  function _placesRefresh(btn, lat, lon) {
+    if (btn.dataset.placesBusy === "true") return;
+    btn.dataset.placesBusy = "true";
+    _setButtonState(btn, "Searching…", true);
+
+    var controller = new AbortController();
+    var timeout = window.setTimeout(function () {
+      controller.abort();
+    }, REFRESH_TIMEOUT_MS);
+
+    var hasCoords =
+      typeof lat === "number" && typeof lon === "number" && isFinite(lat) && isFinite(lon);
+    if (hasCoords) _writeStoredGeo(lat, lon);
+
+    fetch("/api/plugin/" + __PLUGIN_ID__ + "/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        lat: hasCoords ? lat : null,
+        lon: hasCoords ? lon : null,
+        query: btn.dataset.query || "",
+      }),
+    })
+      .then(function (res) {
+        if (!res.ok) throw new Error("Refresh failed (" + res.status + ")");
+        return res.json();
+      })
+      .then(function (data) {
+        var wrap = btn.closest(".places-wrap");
+        if (wrap && data && data.html) {
+          var temp = document.createElement("div");
+          temp.innerHTML = data.html.trim();
+          var newWrap = temp.firstElementChild;
+          if (newWrap) {
+            wrap.replaceWith(newWrap);
+            _initGeoButtons();
+            _initPlaceCards();
+            _initInteractiveMaps();
+            _initDirectionsModals();
+            _initHoursToggles();
+            return;
+          }
+        }
+        _setButtonState(btn, "No results nearby", false);
+      })
+      .catch(function (e) {
+        _setButtonState(
+          btn,
+          e && e.name === "AbortError" ? "Timed out — try again" : "Couldn't refresh",
+          false
+        );
+      })
+      .finally(function () {
+        window.clearTimeout(timeout);
+        btn.dataset.placesBusy = "false";
+      });
+  }
+
+  // Ask the browser for fresh GPS (user gesture), falling back to server IP geo.
+  function _locateAndRefresh(btn) {
+    _setButtonState(btn, "Locating…", true);
+    if (!navigator.geolocation) {
+      _placesRefresh(btn, null, null);
+      return;
+    }
+    var settled = false;
+    var geoTimer = window.setTimeout(function () {
+      if (settled) return;
+      settled = true;
+      _placesRefresh(btn, null, null);
+    }, GEO_TIMEOUT_MS);
+
+    navigator.geolocation.getCurrentPosition(
+      function (pos) {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(geoTimer);
+        _placesRefresh(btn, pos.coords.latitude, pos.coords.longitude);
+      },
+      function (err) {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(geoTimer);
+        if (_isDebugEnabled(btn)) {
+          console.warn("[places] Browser geolocation unavailable, using server IP geo:", err && err.message);
+        }
+        _placesRefresh(btn, null, null);
+      },
+      { enableHighAccuracy: false, timeout: GEO_TIMEOUT_MS, maximumAge: 60000 }
+    );
+  }
 
   function _initGeoButtons() {
     document.querySelectorAll(".places-geo-btn:not([data-places-init])").forEach(function (btn) {
       btn.dataset.placesInit = "1";
       btn.addEventListener("click", function () {
-        if (btn.dataset.placesBusy === "true") return;
-        btn.dataset.placesBusy = "true";
-        _setButtonState(btn, "Locating\u2026", true);
-
-        // Post to the refresh route. lat/lon may be null — the server then resolves
-        // an approximate location via IP geolocation (no browser CORS dependency).
-        async function _sendRefreshRequest(lat, lon) {
-          _setButtonState(btn, "Searching\u2026", true);
-          var controller = new AbortController();
-          var timeout = window.setTimeout(function () {
-            controller.abort();
-          }, REFRESH_TIMEOUT_MS);
-
-          var hasCoords = typeof lat === "number" && typeof lon === "number" &&
-            isFinite(lat) && isFinite(lon);
-
-          try {
-            var res = await fetch("/api/plugin/" + __PLUGIN_ID__ + "/refresh", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              signal: controller.signal,
-              body: JSON.stringify({
-                lat: hasCoords ? lat : null,
-                lon: hasCoords ? lon : null,
-                query: btn.dataset.query || "",
-              }),
-            });
-            if (!res.ok) throw new Error("Refresh failed (" + res.status + ")");
-            var data = await res.json();
-            var wrap = btn.closest(".places-wrap");
-            if (wrap && data && data.html) {
-              var temp = document.createElement("div");
-              temp.innerHTML = data.html.trim();
-              var newWrap = temp.firstElementChild;
-              if (newWrap) {
-                wrap.replaceWith(newWrap);
-                _initGeoButtons();
-                _initPlaceCards();
-                _initInteractiveMaps();
-                _initDirectionsModals();
-                _initHoursToggles();
-                return; // old btn is detached; finally still clears its busy flag
-              }
-            }
-            _setButtonState(btn, "No results nearby", false);
-          } catch (e) {
-            _setButtonState(
-              btn,
-              e && e.name === "AbortError" ? "Timed out \u2014 try again" : "Couldn't refresh",
-              false
-            );
-          } finally {
-            window.clearTimeout(timeout);
-            btn.dataset.placesBusy = "false";
-          }
-        }
-
-        // Prefer precise browser geolocation; on denial/timeout/no-API, fall back
-        // to server-side IP geolocation by sending null coords.
-        if (!navigator.geolocation) {
-          _sendRefreshRequest(null, null);
-          return;
-        }
-
-        var settled = false;
-        var geoTimer = window.setTimeout(function () {
-          if (settled) return;
-          settled = true;
-          _sendRefreshRequest(null, null);
-        }, GEO_TIMEOUT_MS);
-
-        navigator.geolocation.getCurrentPosition(
-          function (pos) {
-            if (settled) return;
-            settled = true;
-            window.clearTimeout(geoTimer);
-            _sendRefreshRequest(pos.coords.latitude, pos.coords.longitude);
-          },
-          function (err) {
-            if (settled) return;
-            settled = true;
-            window.clearTimeout(geoTimer);
-            if (_isDebugEnabled(btn)) {
-              console.warn("[places] Browser geolocation unavailable, using server IP geo:", err && err.message);
-            }
-            _sendRefreshRequest(null, null);
-          },
-          { enableHighAccuracy: false, timeout: GEO_TIMEOUT_MS, maximumAge: 60000 }
-        );
+        _locateAndRefresh(btn);
       });
+
+      // Local patch: auto-apply the last saved location on every search (no tap,
+      // no re-prompt) so it persists across searches even on iOS/Safari/Brave,
+      // where the geolocation Permissions API is unavailable. Tapping the button
+      // refreshes the saved location. Once per query to avoid a refresh loop.
+      var q = btn.dataset.query || "";
+      if (!_placesAutoGeoDone[q]) {
+        var stored = _readStoredGeo();
+        if (stored) {
+          _placesAutoGeoDone[q] = true;
+          _placesRefresh(btn, stored.lat, stored.lon);
+        }
+      }
     });
   }
 
